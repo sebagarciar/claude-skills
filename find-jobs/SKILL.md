@@ -48,7 +48,9 @@ headings of 10 recent `applications/*/job-description.md` files to calibrate wha
 - The window is 24 hours, or longer when the last run was more than a day ago (max 7 days).
   `--hours N` overrides it.
 - stderr: per-source counts and errors, then the filter funnel and the run folder.
-- stdout: one numbered line per candidate: `n  MAD|REM  source  company  title  [applied before: ...]`.
+- stdout: one numbered line per candidate: `n  MAD|REM|CTY  source  company  title  [listed in ...]  [applied before: ...]`.
+  `CTY` is a job tagged remote but listed in another city (Barcelona, Zaragoza...). Most of them are
+  on-site or hybrid there; a few ads say "Madrid or Barcelona".
 
 If a source shows an error, say so in one line in the final message. Do not stop the run.
 
@@ -57,7 +59,7 @@ If a source shows an error, say so in one line in the final message. Do not stop
 From the numbered list, keep every job that could plausibly score 60 or more against
 `profile.md`. Be inclusive here: when unsure, keep it. Reading a description is cheap, missing
 a good job is not. Drop clear misses: sales quota roles, pure engineering, junior roles, admin,
-roles in unrelated fields.
+roles in unrelated fields. Keep a `CTY` job only when the title alone would score 70 or more.
 
 ```bash
 python3 job_search/.claude/skills/find-jobs/scripts/scan.py details <run_dir> <n> <n> <n> ...
@@ -67,6 +69,10 @@ This fetches the full ad text for the shortlisted LinkedIn jobs (about 1.5 s eac
 minutes for 50) and writes `<run_dir>/shortlist.json`. Read it in batches: print the start and
 the end of each ad, where the requirements usually are, and open the full text when the
 requirements were cut.
+
+For each `CTY` job, `details` also reads the ad and sets `where` to `Madrid`, `Spain remote` or
+`Not in Madrid`, with the sentence it found in `location_check`. It is a hint: read the sentence.
+A Madrid office in a list of company offices is not a Madrid job.
 
 ### 4. Score each shortlisted job
 
@@ -83,9 +89,10 @@ Score from 0 to 100 with this rubric. Add the parts.
 Caps, applied after adding:
 - A hard must-have with no evidence in the bank: max 70.
 - A required language other than English or Spanish: max 40.
-- The ad text shows it is not Madrid and not remote from Spain: max 20, gap "Not in Madrid".
-  Check every `Spain remote` job: LinkedIn's remote filter often tags Barcelona hybrid roles.
-  Search the ad for "Barcelona", "office", "híbrido", "presencial" before trusting the tag.
+- Not in Madrid and not remote from Spain: max 20, gap "Not in Madrid". This includes a job whose
+  ad never says where it is when it is listed in another city: an unclear location is not a
+  match. Check every `Spain remote` job too: search the ad for "Barcelona", "office",
+  "híbrido", "presencial" before trusting the tag.
 - A lesson in `feedback.md` that matches: follow it.
 
 Every fact in `why` comes from the bank, dates included. A single job's dates are not

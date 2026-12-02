@@ -57,18 +57,52 @@ def profile_list(heading):
 
 # ---------------------------------------------------------------- filters
 
+def names_city(location):
+    """True when a location like 'Barcelona, Catalonia, Spain' starts with a place, not a country."""
+    if "," not in (location or ""):
+        return False
+    first = norm(location.split(",")[0])
+    return not (first in SPAIN or any(w in first for w in REMOTE))
+
+
 def where(j):
     """'Madrid', 'Spain remote' or None (out of scope)."""
     loc = norm(j["location"])
     if any(re.search(rf"\b{w}\b", loc) for w in MADRID):
         return "Madrid"
     in_spain = any(re.search(rf"\b{w}\b", loc) for w in SPAIN)
-    if j["source"] == "linkedin" and j["remote"]:
-        # LinkedIn's own remote filter, searched in Spain: the card shows a Spanish place or none.
-        return "Spain remote" if in_spain or not loc else None
-    if (j["remote"] or any(w in loc for w in REMOTE)) and in_spain:
+    if j["source"] == "linkedin" and j["remote"] and not loc:
         return "Spain remote"
+    if (j["remote"] or any(w in loc for w in REMOTE)) and in_spain:
+        # A remote tag on a job listed in another city is not enough: most are on-site or hybrid
+        # there (Barcelona, Zaragoza, Bilbao...), but some ads say "Madrid or Barcelona". Keep it as
+        # "Other city": `details` reads the ad and settles it.
+        return "Other city" if names_city(j["location"]) else "Spain remote"
     return None
+
+
+# Phrases that make an ad remote from Spain. "2 days remote" is hybrid, so a bare "remote" is not enough.
+FULLY_REMOTE = [r"100 ?% remot", r"fully remote\b", r"remote.first", r"full remote", r"totalmente en remoto",
+                r"100 ?% (en )?teletrabajo", r"teletrabajo 100", r"remote (from|in|within|across) (anywhere in )?spain",
+                r"work (remotely )?from anywhere in spain", r"remoto desde cualquier", r"en remoto desde",
+                r"(perfiles|candidat\w*|candidates?) (en )?remot", r"open to remote"]
+# Context that makes a hit meaningless: Madrid in a list of offices or travel, remote as a perk of a few days.
+NOT_THE_JOB_BEFORE = re.compile(r"office|oficina|sede|hub|travel|viaj|real $|up to|hasta|summer|verano|days|d[ií]as", re.I)
+NOT_THE_JOB_AFTER = re.compile(r"^.{0,30}\b(for up to|days|weeks|d[ií]as|semanas|per year|al a[nñ]o)\b", re.I)
+
+
+def check_city(j):
+    """For an 'Other city' job with its full ad: Madrid, Spain remote or Not in Madrid, plus the evidence.
+    A hint for Claude, not a verdict: the evidence goes into shortlist.json to be read before scoring."""
+    text = re.sub(r"\s+", " ", j["description"])
+    for label, patterns in (("Madrid", [r"\bmadrid\b"]), ("Spain remote", FULLY_REMOTE)):
+        for p in patterns:
+            for m in re.finditer(p, text, re.I):
+                before, after = text[max(0, m.start() - 45):m.start()], text[m.end():m.end() + 40]
+                if NOT_THE_JOB_BEFORE.search(before) or NOT_THE_JOB_AFTER.search(after):
+                    continue
+                return label, text[max(0, m.start() - 80):m.end() + 60]
+    return "Not in Madrid", f"Listed in {j['location'].split(',')[0]}; the ad names neither Madrid nor fully remote"
 
 
 def excluded(title, words):
@@ -242,8 +276,9 @@ def print_table(jobs):
     """Compact list for triage: n, where, source, company, title, applied tag."""
     for j in jobs:
         tag = f"  [applied before: {', '.join(j['applied_before'])}]" if j["applied_before"] else ""
-        place = "MAD" if j["where"] == "Madrid" else "REM"
-        print(f"{j['n']:>4} {place} {j['source'][:8]:<8} {j['company'][:28]:<28} {j['title'][:90]}{tag}")
+        place = {"Madrid": "MAD", "Spain remote": "REM"}.get(j["where"], "CTY")
+        city = f"  [listed in {j['location'].split(',')[0]}]" if place == "CTY" else ""
+        print(f"{j['n']:>4} {place} {j['source'][:8]:<8} {j['company'][:28]:<28} {j['title'][:90]}{city}{tag}")
 
 
 # ---------------------------------------------------------------- details
@@ -267,8 +302,13 @@ def details(run_dir, numbers):
             except Exception as e:
                 j["extra"]["details_error"] = f"{type(e).__name__}: {e}"[:150]
             time.sleep(1.2)
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     short = [j for j in data["jobs"] if j.get("shortlisted")]
+    for j in short:
+        if j["where"] == "Other city" and len(j["description"]) >= 200:
+            j["where"], j["location_check"] = check_city(j)
+            print(f"  location {j['n']} {j['company'][:24]}: {j['location'].split(',')[0]} -> {j['where']}",
+                  file=sys.stderr)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1))
     missing = [j["n"] for j in short if len(j["description"]) < 200]
     print(f"Shortlisted {len(short)}. Fetched {done} full ads."
           + (f" Still short or missing text: {missing}" if missing else ""), file=sys.stderr)
@@ -276,7 +316,8 @@ def details(run_dir, numbers):
         [{k: j[k] for k in ("n", "id", "company", "title", "where", "location", "source", "posted_at",
                             "url", "applied_before", "description")} | {
             "seniority": j["extra"].get("seniority level"), "applicants": j["extra"].get("applicants"),
-            "snippet_only": j["extra"].get("snippet_only", False)} for j in short],
+            "snippet_only": j["extra"].get("snippet_only", False),
+            "location_check": j.get("location_check")} for j in short],
         ensure_ascii=False, indent=1))
     print(f"Wrote {Path(run_dir) / 'shortlist.json'}", file=sys.stderr)
 
